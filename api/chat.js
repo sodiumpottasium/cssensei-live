@@ -31,25 +31,47 @@ Respond ONLY with valid JSON matching:
     { role: "user", parts: [{ text: message }] }
   ];
 
-  try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents,
-          generationConfig: { responseMimeType: "application/json" }
-        })
-      }
-    );
+  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  let lastError = "Unknown Gemini error";
 
-    const data = await response.json();
-    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-    const parsed = JSON.parse(raw);
-    return res.status(200).json(parsed);
-  } catch (err) {
-    return res.status(500).json({ error: "Gemini request failed" });
+  for (const model of models) {
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents,
+            generationConfig: { responseMimeType: "application/json" }
+          })
+        }
+      );
+
+      const data = await response.json();
+      if (!response.ok) {
+        lastError = data?.error?.message || `HTTP ${response.status}`;
+        console.error(`Model ${model} error:`, lastError);
+        continue;
+      }
+
+      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+      try {
+        const parsed = JSON.parse(cleaned);
+        if (parsed?.reply) return res.status(200).json(parsed);
+      } catch {
+        if (cleaned) {
+          return res.status(200).json({ title: "CSensei AI", reply: cleaned, code: null, codeLang: null });
+        }
+      }
+      lastError = "Empty model response";
+    } catch (err) {
+      lastError = err.message;
+      console.error(`Model ${model} exception:`, err);
+    }
   }
+
+  return res.status(502).json({ error: lastError });
 }
