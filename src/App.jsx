@@ -28,7 +28,11 @@ import {
   Volume2,
   Square,
   GitFork,
-  BarChart3
+  BarChart3,
+  User,
+  Cloud,
+  Lock,
+  LogOut
 } from "lucide-react";
 import {
   LineChart,
@@ -1470,6 +1474,12 @@ export default function App() {
   const [aiStatus, setAiStatus] = useState("AUTO");
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [speakingId, setSpeakingId] = useState(null);
+  const [cloudUser, setCloudUser] = useState(null);
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [authUsername, setAuthUsername] = useState("");
+  const [authPin, setAuthPin] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState("");
 
   const stopSpeech = () => {
     try {
@@ -1528,6 +1538,9 @@ export default function App() {
         if (Array.isArray(parsed.messages) && parsed.messages.length > 0) {
           setMessages(parsed.messages);
         }
+        if (parsed.cloudUser && parsed.cloudUser.username && parsed.cloudUser.pin) {
+          setCloudUser(parsed.cloudUser);
+        }
       }
     } catch (e) {
       /* ignore storage restrictions */
@@ -1535,32 +1548,120 @@ export default function App() {
     setHydrated(true);
   }, []);
 
-  // Auto-Save progress whenever state changes
+  // Auto-Save progress locally & to cloud when signed in
   useEffect(() => {
     if (!hydrated) return;
-    setSaveStatus("SAVING...");
-    const timer = setTimeout(() => {
+    setSaveStatus(cloudUser ? "SYNCING..." : "SAVING...");
+    const payload = {
+      xp,
+      completedTopics,
+      quizTotal,
+      quizCorrect,
+      streak,
+      mode,
+      lastTopicId,
+      messages: messages.slice(-30)
+    };
+    const timer = setTimeout(async () => {
       try {
         localStorage.setItem(
           "csensei_autosave_v2",
-          JSON.stringify({
-            xp,
-            completedTopics,
-            quizTotal,
-            quizCorrect,
-            streak,
-            mode,
-            lastTopicId,
-            messages: messages.slice(-30)
-          })
+          JSON.stringify({ ...payload, cloudUser })
         );
-        setSaveStatus("SAVED");
-      } catch (e) {
-        setSaveStatus("LOCAL");
+      } catch (e) { /* ignore */ }
+
+      if (cloudUser?.username && cloudUser?.pin) {
+        try {
+          const res = await fetch("/api/progress", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              username: cloudUser.username,
+              pin: cloudUser.pin,
+              progress: payload
+            })
+          });
+          if (res.ok) {
+            setSaveStatus("CLOUD SYNCED");
+            return;
+          }
+        } catch (e) { /* fallback to local */ }
       }
-    }, 200);
+      setSaveStatus("SAVED");
+    }, 450);
     return () => clearTimeout(timer);
-  }, [hydrated, xp, completedTopics, quizTotal, quizCorrect, streak, mode, lastTopicId, messages]);
+  }, [hydrated, xp, completedTopics, quizTotal, quizCorrect, streak, mode, lastTopicId, messages, cloudUser]);
+
+  const handleCloudAuth = async (e) => {
+    e.preventDefault();
+    const uname = authUsername.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    const pin = authPin.trim();
+    if (uname.length < 2) {
+      setAuthError("Username must be at least 2 letters/numbers.");
+      return;
+    }
+    if (pin.length < 4) {
+      setAuthError("Enter a 4+ character PIN to protect your save.");
+      return;
+    }
+    setAuthLoading(true);
+    setAuthError("");
+    try {
+      const res = await fetch(
+        `/api/progress?username=${encodeURIComponent(uname)}&pin=${encodeURIComponent(pin)}`
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data?.error || "Could not connect to cloud sync.");
+        setAuthLoading(false);
+        return;
+      }
+      if (data.progress) {
+        const p = data.progress;
+        if (typeof p.xp === "number") setXp(p.xp);
+        if (Array.isArray(p.completedTopics)) setCompletedTopics(p.completedTopics);
+        if (typeof p.quizTotal === "number") setQuizTotal(p.quizTotal);
+        if (typeof p.quizCorrect === "number") setQuizCorrect(p.quizCorrect);
+        if (typeof p.streak === "number") setStreak(p.streak);
+        if (p.mode) setMode(p.mode);
+        if (p.lastTopicId) setLastTopicId(p.lastTopicId);
+        if (Array.isArray(p.messages) && p.messages.length > 0) setMessages(p.messages);
+        showToast(`Loaded @${uname}'s cloud save!`);
+      } else {
+        await fetch("/api/progress", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: uname,
+            pin,
+            progress: {
+              xp,
+              completedTopics,
+              quizTotal,
+              quizCorrect,
+              streak,
+              mode,
+              lastTopicId,
+              messages: messages.slice(-30)
+            }
+          })
+        });
+        showToast(`Created cloud save for @${uname}!`);
+      }
+      setCloudUser({ username: uname, pin });
+      setCloudModalOpen(false);
+      setAuthPin("");
+    } catch (err) {
+      setAuthError("Cloud sync endpoint not reachable yet.");
+    }
+    setAuthLoading(false);
+  };
+
+  const handleCloudSignOut = () => {
+    setCloudUser(null);
+    setCloudModalOpen(false);
+    showToast("Signed out of cloud sync");
+  };
 
   const handleWipeProgress = () => {
     setXp(0);
@@ -2235,9 +2336,26 @@ export default function App() {
 
         {/* HUD Stats & Actions */}
         <div className="flex items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setAuthError("");
+              setAuthUsername(cloudUser?.username || "");
+              setCloudModalOpen(true);
+            }}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition ${
+              cloudUser
+                ? "bg-emerald-500/15 border-emerald-400/35 text-emerald-300 hover:bg-emerald-500/25"
+                : "bg-white/5 border-white/10 text-slate-200 hover:bg-white/10"
+            }`}
+            title="Sync progress across PC & Phone"
+          >
+            {cloudUser ? <Cloud className="w-3.5 h-3.5 text-emerald-400" /> : <User className="w-3.5 h-3.5 text-indigo-300" />}
+            <span className="hidden sm:inline">{cloudUser ? `@${cloudUser.username}` : "Sync Save"}</span>
+          </button>
           <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-medium text-emerald-300">
             <Save className="w-3 h-3" />
-            <span>{saveStatus === "SAVED" ? "Saved" : saveStatus}</span>
+            <span>{saveStatus === "SAVED" ? "Saved" : saveStatus === "CLOUD SYNCED" ? "Cloud Synced" : saveStatus}</span>
           </div>
           {streak > 0 && (
             <div className="flex items-center gap-1 bg-orange-500/15 border border-orange-400/30 px-2.5 py-1 rounded-full text-xs font-semibold text-orange-300">
@@ -3126,6 +3244,103 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {cloudModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md glass-card rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center">
+                  <Cloud className="w-4 h-4 text-indigo-300" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Cross-Device Cloud Save</h3>
+                  <p className="text-[11px] text-slate-400">Use the same username &amp; PIN on PC and phone.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloudModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {cloudUser ? (
+              <div className="space-y-3">
+                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-400/30 flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-bold text-emerald-300">Signed in as @{cloudUser.username}</div>
+                    <div className="text-[11px] text-slate-300 mt-0.5">
+                      {xp} XP • {completedTopics.length}/{totalTopics} Quests • Auto-syncing
+                    </div>
+                  </div>
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCloudSignOut}
+                    className="flex-1 py-2 rounded-xl bg-white/5 hover:bg-rose-500/15 border border-white/10 hover:border-rose-400/40 text-xs font-semibold text-slate-200 hover:text-rose-200 flex items-center justify-center gap-1.5 transition"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCloudModalOpen(false)}
+                    className="flex-1 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleCloudAuth} className="space-y-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Username</label>
+                  <div className="relative">
+                    <User className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={authUsername}
+                      onChange={(e) => setAuthUsername(e.target.value)}
+                      placeholder="e.g. alex"
+                      className="w-full bg-black/40 border border-white/15 rounded-xl pl-8 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">4+ Digit PIN</label>
+                  <div className="relative">
+                    <Lock className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      value={authPin}
+                      onChange={(e) => setAuthPin(e.target.value)}
+                      placeholder="e.g. 1234"
+                      className="w-full bg-black/40 border border-white/15 rounded-xl pl-8 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                </div>
+                {authError && (
+                  <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-400/30 rounded-xl px-3 py-2">
+                    {authError}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-xs font-semibold text-white transition"
+                >
+                  {authLoading ? "Syncing..." : "Sign In / Create Cloud Save"}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 bg-[#131520] border border-indigo-400/40 text-slate-100 text-xs font-medium px-4 py-2.5 rounded-xl shadow-2xl">
