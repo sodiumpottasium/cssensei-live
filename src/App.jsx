@@ -32,7 +32,8 @@ import {
   User,
   Cloud,
   Lock,
-  LogOut
+  LogOut,
+  RefreshCw
 } from "lucide-react";
 import {
   LineChart,
@@ -1480,6 +1481,7 @@ export default function App() {
   const [authPin, setAuthPin] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState("");
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
 
   const stopSpeech = () => {
     try {
@@ -1540,6 +1542,26 @@ export default function App() {
         }
         if (parsed.cloudUser && parsed.cloudUser.username && parsed.cloudUser.pin) {
           setCloudUser(parsed.cloudUser);
+          fetch(
+            `/api/progress?username=${encodeURIComponent(parsed.cloudUser.username)}&pin=${encodeURIComponent(parsed.cloudUser.pin)}`
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (data?.progress) {
+                const p = data.progress;
+                if (typeof p.xp === "number") setXp(p.xp);
+                if (Array.isArray(p.completedTopics)) setCompletedTopics(p.completedTopics);
+                if (typeof p.quizTotal === "number") setQuizTotal(p.quizTotal);
+                if (typeof p.quizCorrect === "number") setQuizCorrect(p.quizCorrect);
+                if (typeof p.streak === "number") setStreak(p.streak);
+                if (p.mode) setMode(p.mode);
+                if (p.lastTopicId) setLastTopicId(p.lastTopicId);
+                if (Array.isArray(p.messages) && p.messages.length > 0) setMessages(p.messages);
+                setLastSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+                setSaveStatus("CLOUD SYNCED");
+              }
+            })
+            .catch(() => {});
         }
       }
     } catch (e) {
@@ -1560,7 +1582,7 @@ export default function App() {
       streak,
       mode,
       lastTopicId,
-      messages: messages.slice(-30)
+      messages: messages.slice(-100)
     };
     const timer = setTimeout(async () => {
       try {
@@ -1583,6 +1605,7 @@ export default function App() {
           });
           if (res.ok) {
             setSaveStatus("CLOUD SYNCED");
+            setLastSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
             return;
           }
         } catch (e) { /* fallback to local */ }
@@ -1642,7 +1665,7 @@ export default function App() {
               streak,
               mode,
               lastTopicId,
-              messages: messages.slice(-30)
+              messages: messages.slice(-100)
             }
           })
         });
@@ -1657,8 +1680,37 @@ export default function App() {
     setAuthLoading(false);
   };
 
+  const handlePullCloudNow = async () => {
+    if (!cloudUser?.username || !cloudUser?.pin) return;
+    setAuthLoading(true);
+    try {
+      const res = await fetch(
+        `/api/progress?username=${encodeURIComponent(cloudUser.username)}&pin=${encodeURIComponent(cloudUser.pin)}`
+      );
+      const data = await res.json();
+      if (res.ok && data?.progress) {
+        const p = data.progress;
+        if (typeof p.xp === "number") setXp(p.xp);
+        if (Array.isArray(p.completedTopics)) setCompletedTopics(p.completedTopics);
+        if (typeof p.quizTotal === "number") setQuizTotal(p.quizTotal);
+        if (typeof p.quizCorrect === "number") setQuizCorrect(p.quizCorrect);
+        if (typeof p.streak === "number") setStreak(p.streak);
+        if (p.mode) setMode(p.mode);
+        if (p.lastTopicId) setLastTopicId(p.lastTopicId);
+        if (Array.isArray(p.messages) && p.messages.length > 0) setMessages(p.messages);
+        setLastSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+        setSaveStatus("CLOUD SYNCED");
+        showToast("Synced latest chats & progress!");
+      }
+    } catch (e) {
+      showToast("Could not reach cloud sync");
+    }
+    setAuthLoading(false);
+  };
+
   const handleCloudSignOut = () => {
     setCloudUser(null);
+    setLastSyncedAt(null);
     setCloudModalOpen(false);
     showToast("Signed out of cloud sync");
   };
@@ -3273,11 +3325,20 @@ export default function App() {
                   <div>
                     <div className="text-xs font-bold text-emerald-300">Signed in as @{cloudUser.username}</div>
                     <div className="text-[11px] text-slate-300 mt-0.5">
-                      {xp} XP • {completedTopics.length}/{totalTopics} Quests • Auto-syncing
+                      {xp} XP • {completedTopics.length}/{totalTopics} Quests • {messages.length} Chats{lastSyncedAt ? ` • ${lastSyncedAt}` : ""}
                     </div>
                   </div>
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
                 </div>
+                <button
+                  type="button"
+                  onClick={handlePullCloudNow}
+                  disabled={authLoading}
+                  className="w-full py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-semibold text-sky-300 flex items-center justify-center gap-1.5 transition"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${authLoading ? "animate-spin" : ""}`} />
+                  {authLoading ? "Pulling..." : "Pull Latest Chats & Progress"}
+                </button>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
